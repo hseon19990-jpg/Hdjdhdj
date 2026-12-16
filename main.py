@@ -1,4 +1,5 @@
-import os, asyncio, time
+import os, asyncio, time, io, traceback
+from datetime import datetime, timezone
 from instagrapi import Client
 import re
 from telegram import Update, ReplyKeyboardMarkup
@@ -8,17 +9,44 @@ TOKEN=os.environ['BOT_TOKEN']
 USERNAME=os.getenv('IG_USERNAME','')
 PASSWORD=os.getenv('IG_PASSWORD','')
 
+class DeliveryError(Exception):
+ def __init__(self, stage):
+  self.stage=stage
+  super().__init__(stage)
+
 def deliver(recipient, message):
- client=Client()
- client.login(USERNAME,PASSWORD)
- uid=client.user_id_from_username(recipient)
- client.direct_send(message,user_ids=[uid])
+ stage="client_init"
+ try:
+  client=Client()
+  stage="login"
+  client.login(USERNAME,PASSWORD)
+  stage="recipient_lookup"
+  uid=client.user_id_from_username(recipient)
+  stage="send"
+  client.direct_send(message,user_ids=[uid])
+ except Exception as exc:
+  raise DeliveryError(stage) from exc
 state={'recipient':'','message':'','delay':60,'duration':60,'pending':None,'task':None,'sent':0}
 keys=[['المستلم','الرسالة'],['الفاصل الزمني','المدة'],['تشغيل','إيقاف'],['الحالة']]
 keyboard=ReplyKeyboardMarkup(keys,resize_keyboard=True)
 async def start(u,c):
  if u.effective_user.id!=OWNER or u.effective_chat.type!='private': return
  await u.message.reply_text('لوحة التحكم. الإرسال مرة واحدة لكل تشغيل إلى مستلم موافق على تلقي الرسالة.',reply_markup=keyboard)
+async def report(chat, exc, stage="telegram"):
+ # Never serialize exception messages, locals, request bodies or credentials.
+ cause=exc.__cause__ or exc
+ stage=getattr(exc,"stage",stage)
+ frames=traceback.extract_tb(cause.__traceback__)
+ lines=["Instagram Sender diagnostic report",datetime.now(timezone.utc).isoformat(),f"Stage: {stage}",f"Exception type: {type(cause).__name__}",f"Instagram credentials configured: {bool(USERNAME and PASSWORD)}","Stack locations (no source or local values):"]
+ lines.extend(f"{os.path.basename(f.filename)}:{f.lineno} in {f.name}" for f in frames)
+ data=io.BytesIO(("\n".join(lines)+"\n").encode("utf-8"))
+ await chat.send_document(document=data,filename="error_report.txt",caption="أرسل هذا الملف لتشخيص الخطأ.")
+
+async def on_error(update, context):
+ if isinstance(update, Update) and update.effective_user and update.effective_user.id==OWNER and update.effective_chat and update.effective_chat.type=="private":
+  try: await report(update.effective_chat,context.error)
+  except Exception: pass
+
 async def send(chat):
  try:
   await asyncio.sleep(state['delay'])
@@ -27,7 +55,12 @@ async def send(chat):
   state['sent']+=1
   await chat.send_message('تم الإرسال.')
  except asyncio.CancelledError: raise
- except Exception: await chat.send_message('تعذر الإرسال. تحقق من الاتصال والإعدادات.')
+ except Exception as exc:
+  try:
+   await chat.send_message('تعذر الإرسال. سيتم إرسال تقرير الخطأ.')
+   await report(chat,exc)
+  except Exception:
+   print('Diagnostic delivery failed',flush=True)
  finally: state['task']=None; state['sending']=False
 async def handle(u,c):
  if u.effective_user.id!=OWNER or u.effective_chat.type!='private': return
@@ -59,4 +92,5 @@ async def handle(u,c):
  state[p]=t; state['pending']=None; await reply('تم تحديث الإعداد.')
 app=Application.builder().token(TOKEN).build()
 app.add_handler(CommandHandler('start',start)); app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,handle))
+app.add_error_handler(on_error)
 app.run_polling(drop_pending_updates=True)
