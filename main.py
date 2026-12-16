@@ -1,4 +1,4 @@
-import os, asyncio, time, io, traceback
+import os, asyncio, time, io, traceback, json
 from datetime import datetime, timezone
 from instagrapi import Client
 import re
@@ -32,7 +32,16 @@ def deliver(recipient, message):
   client.direct_send(message,user_ids=[uid])
  except Exception as exc:
   raise DeliveryError(stage) from exc
+DATA=os.path.join(os.getenv('DATA_DIR','/data'),'state.json')
+SAVED=('recipient','message','delay','duration','sent')
 state={'recipient':'','message':'','delay':60,'duration':60,'pending':None,'task':None,'sent':0}
+try: state.update({k:v for k,v in json.load(open(DATA)).items() if k in SAVED})
+except Exception: pass
+def save():
+ try:
+  os.makedirs(os.path.dirname(DATA),exist_ok=True)
+  json.dump({k:state[k] for k in SAVED},open(DATA,'w'),ensure_ascii=False)
+ except Exception: pass
 keys=[['المستلم','الرسالة'],['الفاصل الزمني','المدة'],['تشغيل','إيقاف'],['الحالة']]
 keyboard=ReplyKeyboardMarkup(keys,resize_keyboard=True)
 async def start(u,c):
@@ -63,7 +72,7 @@ async def send(chat):
   await asyncio.sleep(state['delay'])
   state['sending']=True
   await asyncio.to_thread(deliver,state['recipient'],state['message'])
-  state['sent']+=1
+  state['sent']+=1; save()
   await chat.send_message('تم الإرسال.')
  except asyncio.CancelledError: raise
  except Exception as exc:
@@ -100,7 +109,7 @@ async def handle(u,c):
   t=t.lstrip('@')
   if not re.fullmatch(r'[A-Za-z0-9._]{1,30}',t): await reply('أدخل يوزر صالحًا.'); return
  elif p=='message' and not 1<=len(t)<=1000: await reply('الرسالة من 1 إلى 1000 حرف.'); return
- state[p]=t; state['pending']=None; await reply('تم تحديث الإعداد.')
+ state[p]=t; state['pending']=None; save(); await reply('تم تحديث الإعداد.')
 app=Application.builder().token(TOKEN).build()
 app.add_handler(CommandHandler('start',start)); app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,handle))
 app.add_error_handler(on_error)
