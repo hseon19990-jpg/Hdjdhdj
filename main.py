@@ -2,6 +2,12 @@ import os, asyncio, time, io, traceback
 from datetime import datetime, timezone
 from instagrapi import Client
 import re
+import sys
+from importlib.metadata import version, PackageNotFoundError
+
+def package_version(name):
+ try: return version(name)
+ except PackageNotFoundError: return "not installed"
 from telegram import Update, ReplyKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 OWNER=int(os.environ['OWNER_ID'])
@@ -38,6 +44,11 @@ async def report(chat, exc, stage="telegram"):
  stage=getattr(exc,"stage",stage)
  frames=traceback.extract_tb(cause.__traceback__)
  lines=["Instagram Sender diagnostic report",datetime.now(timezone.utc).isoformat(),f"Stage: {stage}",f"Exception type: {type(cause).__name__}",f"Instagram credentials configured: {bool(USERNAME and PASSWORD)}","Stack locations (no source or local values):"]
+ lines.extend([f"Python: {sys.version.split()[0]}", f"instagrapi: {package_version('instagrapi')}", f"requests: {package_version('requests')}", f"pycryptodomex: {package_version('pycryptodomex')}", f"pycryptodome: {package_version('pycryptodome')}"])
+ if isinstance(cause, TypeError):
+  detail=str(cause)
+  for pattern, label in [("NoneType", "Unexpected None value"), ("not subscriptable", "Non-subscriptable value"), ("indices must be integers", "Unexpected index type"), ("unexpected keyword argument", "Unexpected keyword argument"), ("required positional argument", "Missing positional argument")]:
+   if pattern in detail: lines.append(f"Error category: {label}")
  lines.extend(f"{os.path.basename(f.filename)}:{f.lineno} in {f.name}" for f in frames)
  data=io.BytesIO(("\n".join(lines)+"\n").encode("utf-8"))
  await chat.send_document(document=data,filename="error_report.txt",caption="أرسل هذا الملف لتشخيص الخطأ.")
